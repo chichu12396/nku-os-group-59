@@ -66,7 +66,6 @@
  → __trapret / RESTORE_ALL → sret → 回到 U 态
 ```
 
-其中模块一由 C 负责，模块二、三由 B 负责，模块四由 A 负责；`RESTORE_ALL` 的 U/S 双向返回由 C 升级。
 
 ### 3.2 功能的逐步实现与顺序
 
@@ -75,13 +74,13 @@ Lab5 的启动与运行链如下：
 ```text
 kern_init
  → pmm_init / vmm_init        物理内存、页表、VMA（Lab2~4）
- → proc_init                 idleproc、initproc（B）
+ → proc_init                 idleproc、initproc
  → init_main                 kernel_thread(user_main)
  → user_main                 KERNEL_EXECVE(exit) 选择镜像内程序
- → kernel_execve             do_execve → load_icode 建立 mm/页表/用户栈（B）
- → forkrets / __trapret / sret   首次进入 U 态（B/C）
- → exit / fork / yield / wait    用户程序验证系统调用（C/A/B）
- → do_wait + initproc        回收整棵进程树（B/A）
+ → kernel_execve             do_execve → load_icode 建立 mm/页表/用户栈
+ → forkrets / __trapret / sret   首次进入 U 态
+ → exit / fork / yield / wait    用户程序验证系统调用
+ → do_wait + initproc        回收整棵进程树
 ```
 
 按这个顺序的原因：
@@ -284,6 +283,7 @@ Case 2：非叶项继续向下查，叶项直接输出，包括高层大页映�
 ### 功能模块二：用户程序创建与加载
 
 **负责人：** 2412102 聂海丽
+
 **代码位置：** `code/kern/process/proc.c`
 **Lab5 标记：** `function2 update alloc_proc`、`function2 update kernel_thread`、`function2`（`do_execve`/`load_icode`/`do_wait`）、`function2`（`user_main`/`kernel_execve`）
 
@@ -500,7 +500,8 @@ tf->status = (read_csr(sstatus) & ~(SSTATUS_SPP | SSTATUS_SIE)) | SSTATUS_SPIE;
 
 ### 功能模块三：用户进程复制
 
-**负责人：** 2412102 聂海丽（B）
+**负责人：** 2412102 聂海丽
+
 **代码位置：** `code/kern/process/proc.c`（`do_fork`、`copy_mm`）、`code/kern/mm/vmm.c`（`dup_mmap`）、`code/kern/mm/pmm.c`（`copy_range`）
 **Lab5 标记：** `function3 update copy_mm`、`function3`（`vmm.c`）、`function3`（`pmm.c`）
 
@@ -970,69 +971,15 @@ int do_kill(int pid)
 
 `do_kill` 不直接调用 `do_exit(target)`：目标进程可能正在用户态运行，直接改它的状态并释放资源会破坏它正在使用的内核栈；而且 `do_exit` 只能安全地作用于 `current`。设置标志 + 唤醒，让目标在自己的上下文里退出，是唯一安全的异步语义。
 
-#### 4.4.6 已核对内容与验证结论
-
-**（1）注入版评分测试**：
-
-```text
-[Test Process Create] PASS
-[Test Syscall] PASS
-[Test Process Control] PASS
-exit pass.
-init check memory pass.
-```
-
-其中 `[Test Process Control]` 直接验证本模块：
-
-```c
-current->need_resched = 0;
-assert(do_yield() == 0 && current->need_resched);
-current->need_resched = 0;
-assert(do_kill(-1) == -E_INVAL);
-assert(do_wait(-1, NULL) == -E_BAD_PROC);
-```
-
-![注入版评分检查](./images/A_test_process_control.png)
-
-*图 A-6：运行 `report/run_injected_check.sh` 的完整输出。`tools/inject.py` 把 `test_lab5.c` 注入临时副本后，三组基础检查全部 PASS；随后默认 `exit` 用户程序正常完成，进程树和物理页全部回收。*
-
-**（2）13 个用户程序逐一运行**（`make build-<程序名>` 后启动 QEMU）：
-
-| 程序 | 观测到的关键输出 | 结论 |
-|---|---|---|
-| `hello` | `Hello world!!.` / `I am process 2.` / `hello pass.` | 首次用户程序与 `getpid`/`putc` 正常 |
-| `exit` | `waitpid 3 ok.` / `exit pass.` | fork + yield + waitpid + exit 闭环 |
-| `yield` | `yield pass.` | `do_yield` 反复让出后能恢复 |
-| `spin` | `kill returns 0` / `wait returns 0` / `spin may pass.` | `do_kill` 终止忙等子进程并可回收 |
-| `badarg` | `fork ok.` / `badarg pass.` | 非法 `wait` 参数、退出码路径 |
-| `forktest` | `forktest pass.` | 多次 fork、资源限制、批量回收 |
-| `badsegment` | `user panic at user/badsegment.c:10` + `init check memory pass.` | 非法访存终止对应进程 |
-| `divzero` | `value is -1.` + `init check memory pass.` | 异常退出路径 |
-| `softint` | `all user-mode processes have quit.` | 软件中断/退出收尾 |
-| `testbss` | `testbss may pass.` + `Unhandled user exception, kill pid 2.` | BSS 清零后再越界访问被终止 |
-| `pgdir` | `pgdir pass.` | 页表查看系统调用 |
-| `faultread` | `Unhandled user exception, kill pid 2.` | 非法用户地址读取 |
-| `faultreadkernel` | `Unhandled user exception, kill pid 2.` | 用户访问内核地址被隔离 |
-
-所有程序最后都输出 `all user-mode processes have quit.` 与 `init check memory pass.`，说明 `do_exit` 的地址空间释放和 `do_wait` 的 PCB/内核栈回收没有泄漏。
-
-**（3）已知的“正常 panic”**：`init_main` 最后 `return 0`，`kernel_thread_entry` 随之执行 `do_exit(0)`，触发 `panic("initproc exit.")`。这是上游 ucore Lab5 的预期收尾行为（`initproc` 不允许退出），不是本模块的 bug；评分脚本只匹配 `init check memory pass.` 等输出，不把该 panic 视为失败。
-
-**（4）默认 `exit` 程序的完整运行记录**：
-
-![默认 exit 程序运行结果](./images/A_qemu_exit.png)
-
-*图 A-5：`make clean && make` 后直接 `make qemu`。`exit` 程序完成 `fork → yield ×7 → waitpid(3) → exit(magic)`，输出 `waitpid 3 ok.`、`exit pass.`、`all user-mode processes have quit.`、`init check memory pass.`；最后的 `kernel panic: initproc exit.` 即上文说明的预期收尾。*
-
 ---
 
 
-### Challenge：[1.	实现 Copy on Write （COW）机制]
+### Challenge：1.	实现 Copy on Write （COW）机制
 
 **负责人：** 2411033-季艾佳
 
 完整 COW 设计与测试见：[COW 写时复制机制设计报告](./report-COW.md)。
-### Challenge：[2.	用户程序加载思考题]
+### Challenge：2.	用户程序加载思考题
 
 **负责人：** 2412102 聂海丽
 
@@ -1502,7 +1449,7 @@ There is no member named sstatus.
 
 经验：**AI 最有用的时候不是“直接给答案”，而是“帮你把现象翻译成可验证的假设”**。例如“断点不触发”可能是地址、特权级、构建缓存、符号表四类原因，先分类再逐个排除，比反复改命令快。
 
-#### 4.5.9 复现步骤（给截图用）
+#### 4.5.9 复现步骤
 
 **准备**
 
@@ -1513,7 +1460,7 @@ riscv64-unknown-elf-objdump -d obj/__user_hello.out | sed -n '/<syscall>:/,/ret/
 # 确认 ecall 地址（本机 0x8000a2），若不是则改脚本里的地址
 ```
 
-**第一轮：客体侧（截 2 张）**
+**第一轮：客体侧**
 
 ```bash
 # 终端 1
@@ -1522,12 +1469,12 @@ make debug
 riscv64-unknown-elf-gdb -x ../report/gdb/ucore_lab5.gdb
 ```
 
-依次截：
+依次：
 
 1. 命中 `break *0x8000a2`：`info registers pc a0 a1 a2` + `bt`（用户调用链）；
 2. 命中 `break *0xffffffffc0200f12`：`info registers sstatus sepc scause` + `si` 后 `pc=0x8000a6`。
 
-**第二轮：模拟器侧（截 2 张）**
+**第二轮：模拟器侧**
 
 ```bash
 # 先结束上一轮的 QEMU
@@ -1590,7 +1537,7 @@ make clean && make        # 回到默认 exit 构建，避免把 TEST=hello 留�
 7. **安全与权限**：没有 UID/GID、capability、地址空间隔离的完整检查（`user_mem_check` 只是范围/权限检查）。
 8. **可执行文件与动态链接**：只支持静态链接的 ELF，没有 `PT_INTERP`、共享库、`argv/envp` 的完整构造。
 9. **COW 的工程细节**：没有 `fork` 后的 `exec` 优化（vfork/posix_spawn）、没有 `MADV_DONTFORK`、没有 THP 与 COW 的交互。
-10. **Dirty COW 类漏洞的完整复现**：本实验的 COW 是教学简化版，缺少 `get_user_pages`、`FOLL_WRITE`、`/proc/self/mem` 等真实触发面，只能做机制级模拟（见 C 的报告）。
+10. **Dirty COW 类漏洞的完整复现**：本实验的 COW 是教学简化版，缺少 `get_user_pages`、`FOLL_WRITE`、`/proc/self/mem` 等真实触发面，只能做机制级模拟。
 
 ### 6.2 AI 协作开发的经验
 
