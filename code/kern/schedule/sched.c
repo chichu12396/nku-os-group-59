@@ -91,39 +91,37 @@ void schedule(void)
     bool intr_flag;
     local_intr_save(intr_flag);
 
-    // 本次开始处理调度请求。
+    // 开始处理本次调度请求。
     current->need_resched = 0;
 
-    // 找不到可运行线程时，使用空闲线程兜底。
-    struct proc_struct *next = idleproc;
-
-    // idle 从链表头之后开始找，其他线程从自身的下一个节点开始找。
-    list_entry_t *start = (current == idleproc)
-                             ? &proc_list
-                             : &current->list_link;
-    list_entry_t *le = start;
-
-    do
+    /*
+     * 当前进程如果仍可运行，就重新加入运行队列。
+     * 睡眠或退出的进程不能重新入队。
+     * sched_class_enqueue() 内部会排除 idleproc。
+     */
+    if (current->state == PROC_RUNNABLE)
     {
-        le = list_next(le);
+        sched_class_enqueue(current);
+    }
 
-        // 链表头只是哨兵节点，不对应线程。
-        if (le != &proc_list)
-        {
-            struct proc_struct *proc = le2proc(le, list_link);
+    // 由当前调度算法选择下一个进程。
+    struct proc_struct *next = sched_class_pick_next();
 
-            if (proc->state == PROC_RUNNABLE)
-            {
-                next = proc;
-                break;
-            }
-        }
-    } while (le != start);
+    if (next != NULL)
+    {
+        // 被选中的进程即将运行，不再留在等待运行的队列中。
+        sched_class_dequeue(next);
+    }
+    else
+    {
+        // 没有其他可运行进程时，运行空闲线程。
+        next = idleproc;
+    }
 
-    // 记录目标线程被调度选中的次数。
+    // 记录被选中的次数。
     next->runs++;
 
-    // 选中当前线程时，不需要切换现场。
+    // 只有选中了不同进程，才真正切换上下文。
     if (next != current)
     {
         proc_run(next);

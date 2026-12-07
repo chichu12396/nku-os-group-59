@@ -82,7 +82,7 @@ void kernel_thread_entry(void);
 void forkrets(struct trapframe *tf);
 void switch_to(struct context *from, struct context *to);
 
-//lab6 function1-1 YOUR CODE update alloc_proc 
+
 
 // 模块二（B）：用户程序入口线程与 ELF 加载。
 static int user_main(void *arg);
@@ -151,14 +151,14 @@ init_main(void *arg)
     cprintf("init check memory pass.\n");
     return 0;
 }
-
+//lab6 function1-1 2411033 update alloc_proc 
 static struct proc_struct *
 alloc_proc(void)
 {
     struct proc_struct *proc = kmalloc(sizeof(struct proc_struct));
     if (proc != NULL)
     {
-        // 刚创建、尚未进入调度。
+        // 保留前序实验的初始化。
         proc->state = PROC_UNINIT;
         proc->pid = -1;
         proc->runs = 0;
@@ -171,13 +171,23 @@ alloc_proc(void)
         proc->cptr = NULL;
         proc->yptr = NULL;
         proc->optr = NULL;
-        // 上下文和中断帧都清零，避免首次切换时恢复出残留的寄存器值。
+
         memset(&(proc->context), 0, sizeof(struct context));
         proc->tf = NULL;
-        // 内核线程共享内核地址空间，pgdir 保存页表根的物理地址。
+
+        // pgdir 保存根页表的物理地址。
         proc->pgdir = boot_pgdir_pa;
         proc->flags = 0;
         memset(proc->name, 0, sizeof(proc->name));
+
+        // Lab6：初始化运行队列和调度参数，暂不入队。
+        proc->rq = NULL;
+        list_init(&(proc->run_link));
+        proc->time_slice = 0;
+
+        skew_heap_init(&(proc->lab6_run_pool));
+        proc->lab6_stride = 0;
+        proc->lab6_priority = 1;
     }
     return proc;
 }
