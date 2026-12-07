@@ -95,16 +95,16 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+//lab6 function1-2 2411033 update interrupt_handler
 
-void interrupt_handler(struct trapframe *tf) {
-    // static unsigned int print_count = 0;  //统计发生多少次中断，只初始化一次
-
+void interrupt_handler(struct trapframe *tf)
+{
     // 去掉 scause 最高位的中断标志，取得中断编号。
     uintptr_t cause = tf->cause &
         ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
 
-    switch (cause) {
+    switch (cause)
+    {
     case IRQ_U_SOFT:
         cprintf("User software interrupt\n");
         break;
@@ -126,15 +126,16 @@ void interrupt_handler(struct trapframe *tf) {
         break;
 
     case IRQ_S_TIMER:
+        // 安排下一次时钟中断。
         clock_set_next_event();
+
+        // 更新累计时钟节拍。
         ticks++;
 
-        if (ticks % TICK_NUM == 0)
+        // 每个时钟节拍都交给调度框架处理。
+        if (current != NULL)
         {
-            if (current != NULL)
-            {
-                current->need_resched = 1;
-            }
+            sched_class_proc_tick(current);
         }
         break;
 
@@ -169,7 +170,6 @@ void interrupt_handler(struct trapframe *tf) {
         break;
     }
 }
-
 
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 
