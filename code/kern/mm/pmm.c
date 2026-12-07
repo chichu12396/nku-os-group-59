@@ -89,6 +89,73 @@ size_t nr_free_pages(void)
 
 //lab2 请补充你在lab2中的代码
 
+static void page_init(void)
+{
+    extern char end[];
+
+    // 1. DTB reports physical addresses; its end is an exclusive bound.
+    uint64_t mem_base = get_memory_base();    //0x80000000
+    uint64_t mem_size = get_memory_size();    //0x8000000
+    if (mem_base == 0 || mem_size == 0 ||
+        mem_size > (uint64_t)-1 - mem_base)
+    {
+        panic("invalid physical memory range from DTB");
+    }
+    uint64_t mem_end = mem_base + mem_size;  //0x88000000
+    if (mem_base < DRAM_BASE || mem_base > KERNEL_BEGIN_PADDR ||
+        mem_end <= KERNEL_BEGIN_PADDR)
+    {
+        panic("DTB memory does not cover the kernel memory layout");
+    }
+
+    // 2. entry.S already enabled this fixed virtual-to-physical mapping.
+    // Set the offset before the first PADDR() call.
+    va_pa_offset = PHYSICAL_MEMORY_OFFSET;
+    cprintf("physical memory map:\n");
+    cprintf("  memory: 0x%016lx, [0x%016lx, 0x%016lx].\n",
+            mem_size, mem_base, mem_end - 1);
+
+    // 3. Manage only full pages below the framework's physical upper bound.
+    uintptr_t managed_end = mem_end < PHYSICAL_MEMORY_END
+                                ? mem_end
+                                : PHYSICAL_MEMORY_END;
+    managed_end = ROUNDDOWN(managed_end, PGSIZE);  //0x88000000
+    npage = PPN(managed_end);  //转换为物理页号
+    if (npage <= nbase)
+    {
+        panic("no physical pages in the manageable range");
+    }
+
+    // 4. The descriptor array lives after the kernel, at a virtual address.
+    // There is one descriptor for every physical page in [nbase, npage).
+    pages = (struct Page *)ROUNDUP((uintptr_t)end, PGSIZE);   //这是虚拟地址（描述符数组头）
+    uintptr_t pages_pa = PADDR(pages);   //换成物理地址
+    size_t descriptor_bytes = (npage - nbase) * sizeof(struct Page);
+    if (pages_pa >= managed_end ||
+        descriptor_bytes > managed_end - pages_pa)
+    {
+        panic("not enough memory for physical page descriptors");
+    }
+
+    // 5. Reserve everything first, including OpenSBI, kernel and descriptors.
+    for (size_t i = 0; i < npage - nbase; i++)
+    {
+        pages[i].flags = 0;
+        pages[i].property = 0;
+        set_page_ref(&pages[i], 0);
+        list_init(&pages[i].page_link);
+        SetPageReserved(&pages[i]);
+    }
+
+    // 6. Give only complete pages after the descriptor array to the allocator.
+    uintptr_t free_begin = ROUNDUP(pages_pa + descriptor_bytes, PGSIZE);
+    if (free_begin < managed_end)
+    {
+        init_memmap(pa2page(free_begin), (managed_end - free_begin) / PGSIZE);
+    }
+}
+
+
 // boot_map_segment - setup&enable the paging mechanism
 // parameters
 //  la:   linear address of this memory need to map (after x86 segment map)
@@ -321,7 +388,105 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 
 //lab4 请补充你在lab4中的代码
 
+int
+page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
+{
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL)
+    {
+        return -E_NO_MEM;
+    }
+
+    page_ref_inc(page);
+
+    if (*ptep & PTE_V)
+    {
+        struct Page *old = pte2page(*ptep);
+        if (old == page)
+        {
+            // 同一物理页重复映射到同一地址：只更新权限，引用计数保持不变。
+            page_ref_dec(page);
+        }
+        else
+        {
+            // 该地址原来映射到另一个物理页：撤销旧映射并维护旧页引用计数。
+            page_remove_pte(pgdir, la, ptep);
+        }
+    }
+
+    // pte_create() 内部已经置 PTE_V；这里用赋值覆盖旧权限位。
+    *ptep = pte_create(page2ppn(page), perm);
+    tlb_invalidate(pgdir, la);
+    return 0;
+}
+
+void
+page_remove(pde_t *pgdir, uintptr_t la)
+{
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep != NULL && (*ptep & PTE_V))
+    {
+        page_remove_pte(pgdir, la, ptep);
+    }
+}
+
+
 //lab5 请补充你在lab5中的代码
+
+int
+copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+
+    (void)share; // 普通 fork 基线不使用共享路径
+
+    while (start < end)
+    {
+        pte_t *ptep = get_pte(from, start, 0);
+        if (ptep == NULL)
+        {
+            // 该 2 MiB 区间没有页表，直接跳过。
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
+        }
+
+        if (*ptep & PTE_V)
+        {
+            pte_t *nptep = get_pte(to, start, 1);
+            if (nptep == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            if (*nptep != 0)
+            {
+                // 目标地址已被映射，说明调用参数不一致。
+                return -E_INVAL;
+            }
+
+            // 沿用源页的权限位（R/W/X/U/A/D）。
+            uint32_t perm = (uint32_t)(*ptep & 0x3FF);
+            struct Page *page = pte2page(*ptep);
+
+            struct Page *npage = alloc_page();
+            if (npage == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            memcpy(page2kva(npage), page2kva(page), PGSIZE);
+
+            // page_insert 负责把新页映射到子页表并增加引用计数。
+            if (page_insert(to, npage, start, perm) != 0)
+            {
+                free_page(npage);
+                return -E_NO_MEM;
+            }
+        }
+        start += PGSIZE;
+    }
+    return 0;
+}
+
 
 
 

@@ -97,10 +97,140 @@ extern struct mm_struct *check_mm_struct;
 
 //lab6 function1-2 YOUR CODE update interrupt_handler
 
+void interrupt_handler(struct trapframe *tf) {
+    // static unsigned int print_count = 0;  //统计发生多少次中断，只初始化一次
+
+    // 去掉 scause 最高位的中断标志，取得中断编号。
+    uintptr_t cause = tf->cause &
+        ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
+
+    switch (cause) {
+    case IRQ_U_SOFT:
+        cprintf("User software interrupt\n");
+        break;
+
+    case IRQ_S_SOFT:
+        cprintf("Supervisor software interrupt\n");
+        break;
+
+    case IRQ_H_SOFT:
+        cprintf("Hypervisor software interrupt\n");
+        break;
+
+    case IRQ_M_SOFT:
+        cprintf("Machine software interrupt\n");
+        break;
+
+    case IRQ_U_TIMER:
+        cprintf("User timer interrupt\n");
+        break;
+
+    case IRQ_S_TIMER:
+        clock_set_next_event();
+        ticks++;
+
+        if (ticks % TICK_NUM == 0)
+        {
+            if (current != NULL)
+            {
+                current->need_resched = 1;
+            }
+        }
+        break;
+
+    case IRQ_H_TIMER:
+        cprintf("Hypervisor timer interrupt\n");
+        break;
+
+    case IRQ_M_TIMER:
+        cprintf("Machine timer interrupt\n");
+        break;
+
+    case IRQ_U_EXT:
+        cprintf("User external interrupt\n");
+        break;
+
+    case IRQ_S_EXT:
+        cprintf("Supervisor external interrupt\n");
+        break;
+
+    case IRQ_H_EXT:
+        cprintf("Hypervisor external interrupt\n");
+        break;
+
+    case IRQ_M_EXT:
+        cprintf("Machine external interrupt\n");
+        break;
+
+    default:
+        cprintf("Unknown interrupt: cause %lu\n",
+                (unsigned long)cause);
+        print_trapframe(tf);
+        break;
+    }
+}
+
+
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 
 
 //lab5 请补充你在lab5中的代码
+
+void exception_handler(struct trapframe *tf) {
+    switch (tf->cause) {
+    case CAUSE_USER_ECALL:
+        /*
+         * ecall 固定为 4 字节。
+         * 先推进返回地址，避免返回用户态后再次执行 ecall。
+         */
+        tf->epc += 4;
+        syscall();
+        return;
+
+    case CAUSE_ILLEGAL_INSTRUCTION:
+    case CAUSE_BREAKPOINT:
+        /*
+         * 保留此前 Lab3 中内核态测试异常的处理方式。
+         * 用户态触发这两类异常则进入下面的进程终止路径。
+         */
+        if (trap_in_kernel(tf)) {
+            cprintf("%s at 0x%016llx\n",
+                    tf->cause == CAUSE_BREAKPOINT
+                        ? "Breakpoint" : "Illegal instruction",
+                    (unsigned long long)tf->epc);
+
+            uint16_t instruction =
+                *(const volatile uint16_t *)tf->epc;
+
+            /* 区分 2 字节压缩指令和 4 字节普通指令。 */
+            tf->epc += ((instruction & 0x3) == 0x3) ? 4 : 2;
+            return;
+        }
+        break;
+
+    case CAUSE_STORE_PAGE_FAULT:
+    case CAUSE_FETCH_PAGE_FAULT:
+    case CAUSE_LOAD_PAGE_FAULT:
+        break;
+
+    default:
+        break;
+    }
+
+    print_trapframe(tf);
+
+    /* 用户错误只终止对应进程，避免拖垮内核。 */
+    if (!trap_in_kernel(tf) && current != NULL) {
+        cprintf("Unhandled user exception, kill pid %d.\n",
+                current->pid);
+        do_exit(-E_KILLED);
+        panic("do_exit returned unexpectedly");
+    }
+
+    /* 无法处理的内核异常不能直接跳过。 */
+    panic("Unhandled kernel exception");
+}
+
 
 
 static inline void trap_dispatch(struct trapframe *tf)
