@@ -148,6 +148,20 @@ best_fit_nr_free_pages(void) {
     return nr_free;
 }
 
+/*
+ * 基线修复（A 联调时发现）：Lab6 迁移时遗漏了 pmm_manager 对象，
+ * 而 pmm.c 的 init_pmm_manager() 会引用它，导致整机链接失败。
+ * 这里按 Lab5 的同一组 best-fit 函数补回定义，不改变分配算法语义。
+ */
+const struct pmm_manager default_pmm_manager = {
+    .name = "default_pmm_manager",
+    .init = best_fit_init,
+    .init_memmap = best_fit_init_memmap,
+    .alloc_pages = best_fit_alloc_pages,
+    .free_pages = best_fit_free_pages,
+    .nr_free_pages = best_fit_nr_free_pages,
+    .check = default_check,
+};
 
 static void
 basic_check(void)
