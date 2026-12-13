@@ -1,11 +1,106 @@
+### 功能模块一：调度器框架准备、代码更新与理解
+
+**负责人：** 2411033-季艾佳
+
+#### 最终提示词
+
+````markdown
+[PROMPT]
+我正在实现 RISC-V ucore Lab6 的功能模块一：调度器框架准备与代码更新。请修改 kern/process/proc.c 中的 alloc_proc() 和 kern/trap/trap.c 中的 interrupt_handler()，完成进程调度字段初始化和时钟节拍接入。
+
+实现方式：
+- 先阅读下面列出的参考文件，使用项目真实的字段、宏和函数接口。
+- 直接修改实际文件，更新已有函数，不要重复新增同名定义。
+- 保留前序实验的初始化、其他中断处理和 Lab6 标记注释。
+- 不修改公开接口、结构体定义、Makefile、测试和 RR、Stride 调度器实现。
+- 输出两个函数的完整代码，并简要说明修改内容。
+- 本次不运行编译或测试，不提交、推送代码，也不宣称已经验证通过。
+
+[RELY]
+可以依赖的东西：
+- 参考文件：kern/process/proc.c、kern/process/proc.h、kern/trap/trap.c、kern/trap/trap.h、kern/schedule/sched.c、kern/schedule/sched.h、libs/list.h 和 libs/skew_heap.h。
+- struct proc_struct 已包含 rq、run_link、time_slice、lab6_run_pool、lab6_stride 和 lab6_priority。
+- rq 是运行队列指针，run_link 是链表节点，lab6_run_pool 是斜堆节点。
+- 可以使用 kmalloc、memset、list_init 和 skew_heap_init。
+- current 指向当前进程，可能为 NULL。
+- 时钟接口为 clock_set_next_event() 和 ticks。
+- 调度框架提供 void sched_class_proc_tick(struct proc_struct *proc)，将时钟节拍交给当前调度类处理。
+- IRQ_S_TIMER 和其他 IRQ_* 编号沿用项目已有定义。
+- tf->cause 的最高位是中断标志，判断中断原因前应沿用现有方式去掉该位。
+
+[GUARANTEE]
+必须交付：
+static struct proc_struct *alloc_proc(void);
+void interrupt_handler(struct trapframe *tf);
+
+可以补充必要的头文件。不得删除已有函数或修改无关模块。
+
+[SPECIFICATION]
+1. alloc_proc()
+
+Pre-Condition：
+- 内核堆已经初始化，可以申请 struct proc_struct。
+- proc.h 已定义 Lab6 新增的调度字段。
+
+Post-Condition：
+- 保留前序实验对进程状态、PID、内核栈、地址空间、上下文、父子关系等字段的初始化。
+- 新增调度字段具有确定的初始状态，进程尚未加入运行队列。
+
+Case 1：内存分配成功。
+- rq 设置为 NULL。
+- 使用 list_init 初始化 run_link。
+- time_slice 设置为 0，由具体调度器在入队时分配有效时间片。
+- 使用 skew_heap_init 初始化 lab6_run_pool。
+- lab6_stride 设置为 0。
+- lab6_priority 设置为 1，提供非零的默认优先级。
+- 返回初始化后的进程控制块。
+
+Case 2：内存分配失败。
+- 返回 NULL，不访问空指针，不修改全局进程或运行队列状态。
+
+Requirements：
+- 不删除或改写前序实验已有字段的初始化。
+- 不在该函数中分配 PID、加入运行队列或切换当前进程。
+- 链表和斜堆节点分别使用项目提供的初始化接口，不能只将链表指针清零。
+
+2. interrupt_handler()
+
+Pre-Condition：
+- tf 指向有效的中断帧。
+- current 有效时，调度框架已经初始化。
+
+Post-Condition：
+- 保留其他中断原因的处理逻辑。
+- 时钟中断持续触发，每个时钟节拍均能交给调度框架处理。
+
+Case 1：IRQ_S_TIMER。
+- 调用 clock_set_next_event() 设置下一次时钟事件。
+- 将 ticks 增加一次。
+- current 非 NULL 时，调用一次 sched_class_proc_tick(current)。
+- current 为 NULL 时，跳过进程节拍处理，但仍设置下一次时钟事件并更新 ticks。
+- 删除原来每隔 100 ticks 直接设置 need_resched 的旧逻辑。
+
+Case 2：其他已知中断。
+- 保留原有的处理和诊断输出。
+
+Case 3：未知中断。
+- 保留未知原因输出和中断帧打印。
+
+Requirements：
+- 每次时钟中断都传递节拍，不以 ticks % 100 等条件限制调用。
+- 不在中断处理函数中直接实现 RR 或 Stride 的时间片规则。
+- 不直接调用 schedule() 或 proc_run()，具体算法负责设置重调度标志。
+- 不修改中断帧中的返回地址。
+
+完成后说明：
+- 六个调度字段的初始值及其用途。
+- 为什么时钟中断需要调用统一的调度框架接口。
+- 本次修改与后续 RR、Stride 调度算法的关系。
+````
+
 ### 功能模块二：Round Robin 调度算法
 
-**负责人：** 2413346-易响（A）
-
-> 本文件按 Lab4 成员 B 的 prompt 格式组织：每个函数一节，包含 `[PROMPT]`、`[RELY]`、`[GUARANTEE]`、`[SPECIFICATION]` 四段，并附逐函数“第一次迭代”结果；最后补充模块整体构建迭代。
-> 本文件记录功能模块二五个接口与 `default_sched_class` 实际使用的最终提示词和逐函数迭代过程，供 C 整合报告时核对。
-> 代码位于 `code/kern/schedule/default_sched.c` 的 `//lab6 function2 2413346` 区域；报告见 `report_A.md`，报告正文不重复粘贴提示词。
-> 五个接口在同一个代码区域，但职责不同，因此下面按函数分别给出提示词；最后补充模块级的构建与验证迭代。
+**负责人：** 2413346-易响
 
 #### 最终提示词
 
@@ -502,3 +597,170 @@ init check memory pass.
 ```
 
 `make grade`：RR Scheduler、Stride Scheduler、check output 全 OK，`Total Score: 60/60`。
+
+### 功能模块三：Stride Scheduling
+
+**负责人：** 2412102-聂海丽
+#### 最终提示词
+
+#####  最终提示词
+
+````markdown
+[PROMPT]
+**任务**：在 `code/kern/schedule/default_sched_stride.c` 中实现 Lab6 模块三的 Stride Scheduling
+调度算法。该文件目前只有 `//lab6 function3 YOUR CODE` 标记，需要补齐全部实现。
+
+**改哪里**：只修改 `code/kern/schedule/default_sched_stride.c`。
+不要修改 `sched.c` 中的算法选择（由成员 C 统一管理）、不要修改 `default_sched.c`
+（RR 由成员 A 负责）、不要修改 `sched.h`、`skew_heap.h`、`proc.h` 和测试文件。
+
+**怎么改**：
+1. 保留 `//lab6` 标记，把 `YOUR CODE` 替换为学号 `2412102`；
+2. 保留 `sched_class` 的五个接口签名，类名必须是 `stride_scheduler`；
+3. 就绪进程组织在斜堆中，堆根为 `rq->lab6_run_pool`；
+4. 每次从堆根选择 stride 最小的进程，返回前按 `BIG_STRIDE / priority` 推进其 stride；
+5. 比较函数必须处理 32 位无符号 stride 的回绕，不能直接用无符号大小比较；
+6. 处理空队列、优先级为 0、步长为 0、时间片非法、重复出队等边界；
+7. 直接修改真实文件，而不是只展示代码；不新增与任务无关的文件、函数或全局变量。
+
+[RELY]
+// kern/schedule/sched.h
+#define MAX_TIME_SLICE 5
+
+struct run_queue {
+    list_entry_t run_list;
+    unsigned int proc_num;
+    int max_time_slice;
+    skew_heap_entry_t *lab6_run_pool;   // 斜堆根
+};
+
+struct sched_class {
+    const char *name;
+    void (*init)(struct run_queue *rq);
+    void (*enqueue)(struct run_queue *rq, struct proc_struct *proc);
+    void (*dequeue)(struct run_queue *rq, struct proc_struct *proc);
+    struct proc_struct *(*pick_next)(struct run_queue *rq);
+    void (*proc_tick)(struct run_queue *rq, struct proc_struct *proc);
+};
+
+// kern/process/proc.h（节选）
+struct proc_struct {
+    ...
+    struct run_queue *rq;               // 进程所属运行队列
+    list_entry_t run_link;              // RR 使用，Stride 不使用
+    int time_slice;                     // 剩余时间片
+    skew_heap_entry_t lab6_run_pool;    // 进程在斜堆中的节点
+    uint32_t lab6_stride;               // 虚拟时间
+    uint32_t lab6_priority;             // 优先级，越大份额越多
+    ...
+};
+#define le2proc(le, member) to_struct((le), struct proc_struct, member)
+
+// libs/skew_heap.h（已有，直接调用，不要修改）
+skew_heap_entry_t *skew_heap_insert(skew_heap_entry_t *a,
+                                    skew_heap_entry_t *b,
+                                    compare_f comp);
+skew_heap_entry_t *skew_heap_remove(skew_heap_entry_t *a,
+                                    skew_heap_entry_t *b,
+                                    compare_f comp);
+// insert 内部会先 skew_heap_init(b)；comp 返回 -1/0/1，-1 表示 a 更小
+
+// kern/schedule/default_sched.h
+extern struct sched_class stride_sched_class;
+
+// kern/schedule/sched.c（不能修改，用于理解调用顺序）
+static inline void sched_class_enqueue(struct proc_struct *proc) {
+    if (proc != idleproc) sched_class->enqueue(rq, proc);
+}
+static inline void sched_class_dequeue(struct proc_struct *proc) {
+    sched_class->dequeue(rq, proc);
+}
+static inline struct proc_struct *sched_class_pick_next(void) {
+    return sched_class->pick_next(rq);
+}
+void sched_class_proc_tick(struct proc_struct *proc) {
+    if (proc != idleproc) sched_class->proc_tick(rq, proc);
+    else proc->need_resched = 1;
+}
+// schedule(): 当前进程 RUNNABLE 则 enqueue → pick_next → 非 NULL 则 dequeue → proc_run(next)
+
+// kern/process/proc.c
+void lab6_set_priority(uint32_t priority) {
+    if (priority == 0) current->lab6_priority = 1;
+    else               current->lab6_priority = priority;
+}
+
+// tools/test_lab6.c（评分时注入，节选）
+// stride_sched_class.name 必须等于 "stride_scheduler"；
+// init(&rq) 后 rq.proc_num == 0 且 rq.lab6_run_pool == NULL；
+// enqueue 两个 mock 进程后，pick_next 返回 stride 较小者，且该进程 lab6_stride 增大；
+// proc_tick 在 time_slice 由 1 变 0 时置 need_resched = 1；
+// dequeue 后 proc_num 递减，全部出队后 lab6_run_pool == NULL。
+
+// libs/defs.h
+typedef int int32_t;
+typedef unsigned int uint32_t;
+// 本文件需要自行定义 BIG_STRIDE，仓库中没有现成常量。
+
+[GUARANTEE]
+必须实现（static 函数）：
+static int proc_stride_comp_f(void *a, void *b);
+static void stride_init(struct run_queue *rq);
+static void stride_enqueue(struct run_queue *rq, struct proc_struct *proc);
+static void stride_dequeue(struct run_queue *rq, struct proc_struct *proc);
+static struct proc_struct *stride_pick_next(struct run_queue *rq);
+static void stride_proc_tick(struct run_queue *rq, struct proc_struct *proc);
+
+必须定义：
+struct sched_class stride_sched_class;
+// .name = "stride_scheduler"
+// .init/.enqueue/.dequeue/.pick_next/.proc_tick 绑定上述实现
+
+可以新增：仅在本文件使用的宏（如 BIG_STRIDE）和辅助定义。
+不得修改：sched.c、default_sched.c、sched.h、skew_heap.h、proc.h、测试文件。
+不得删除或改名 RR 调度类。
+
+[SPECIFICATION]
+
+#### proc_stride_comp_f
+**Pre-Condition**: a、b 非空，分别指向两个进程内嵌的 lab6_run_pool 节点。
+**Post-Condition**: a 的 stride 更小时返回 -1（a 应先被调度），相等返回 0，更大返回 1。
+**Case 回绕**: 用 (int32_t)(s_a - s_b) 判符号；真实差值在 (INT32_MIN, INT32_MAX) 内时结果正确，
+BIG_STRIDE 的取值保证该前提。
+**Requirements**: 不得直接用 uint32_t 大小比较；不得修改节点内容。
+
+#### stride_init
+**Pre-Condition**: rq 非空；max_time_slice 可能已由框架设置，也可能是清零的临时队列。
+**Post-Condition**: rq->lab6_run_pool = NULL；rq->proc_num = 0。
+**Requirements**: 不覆盖 rq->max_time_slice；不假定调用者已经设置它；空队列即为合法初始状态。
+
+#### stride_enqueue
+**Pre-Condition**: rq、proc 非空；调用时持有 rq_lock。
+**Post-Condition**: 节点插入斜堆并成为 rq 的一部分；proc->rq = rq；rq->proc_num 加一。
+**Case 时间片**: 若 proc->time_slice <= 0 或 > rq->max_time_slice，重置为 rq->max_time_slice。
+**Requirements**: 使用 skew_heap_insert；不手工改写堆指针；不重复入队同一进程。
+
+#### stride_dequeue
+**Pre-Condition**: rq、proc 非空；调用时持有 rq_lock。
+**Post-Condition**: 若 proc 属于 rq，则从斜堆删除，proc->rq = NULL，rq->proc_num 减一；
+若 proc 不属于 rq，则不做任何修改。
+**Requirements**: 防止重复出队破坏堆结构；删除后堆根仍正确；全部出队后 lab6_run_pool == NULL。
+
+#### stride_pick_next
+**Pre-Condition**: rq 非空。
+**Post-Condition**: 返回 stride 最小的进程，并在返回前把它的 lab6_stride 增加
+BIG_STRIDE / priority；队列为空时返回 NULL。
+**Case 优先级**: priority == 0 时按 1 计算；步长为 0 时至少取 1。
+**Requirements**: 只选择不删除；出队由框架负责；stride 的推进必须发生在返回之前；
+堆根为空时不得解引用。
+
+#### stride_proc_tick
+**Pre-Condition**: rq、proc 非空。
+**Post-Condition**: 若 time_slice > 0 则减一；若 time_slice == 0 则 proc->need_resched = 1。
+**Requirements**: 不在 tick 中直接调用 schedule()；不修改其他进程。
+
+#### stride_sched_class
+**Post-Condition**: name 为 "stride_scheduler"；五个函数指针全部非空并指向上述实现。
+**Requirements**: 与 RR 调度类共存，不删除或改名；算法选择由 sched_init() 负责，不在本文件切换。
+````
+
