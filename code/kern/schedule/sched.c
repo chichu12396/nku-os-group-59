@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <assert.h>
 #include <default_sched.h>
+#include <sched_bench_kern.h>
 
 // the list of timer
 static list_entry_t timer_list;
@@ -18,6 +19,7 @@ sched_class_enqueue(struct proc_struct *proc)
 {
     if (proc != idleproc)
     {
+        sched_bench_ready(proc);
         sched_class->enqueue(rq, proc);
     }
 }
@@ -53,11 +55,15 @@ void sched_init(void)
     list_init(&timer_list);
 
     // sched_class = &default_sched_class;
+    //sched_class = &fcfs_sched_class;
+    //sched_class = &priority_sched_class;
+    //sched_class = &sjf_sched_class;
     sched_class = &stride_sched_class;
 
     rq = &__rq;
     rq->max_time_slice = MAX_TIME_SLICE;
     sched_class->init(rq);
+    sched_bench_init(sched_class->name);
 
     cprintf("sched class: %s\n", sched_class->name);
 }
@@ -91,6 +97,7 @@ void schedule(void)
 {
     bool intr_flag;
     local_intr_save(intr_flag);
+    sched_bench_stop(current);
 
     // 开始处理本次调度请求。
     current->need_resched = 0;
@@ -121,6 +128,7 @@ void schedule(void)
 
     // 记录被选中的次数。
     next->runs++;
+    sched_bench_dispatch(current, next);
 
     // 只有选中了不同进程，才真正切换上下文。
     if (next != current)

@@ -16,6 +16,7 @@
 #include <sync.h>
 #include <sbi.h>
 #include <proc.h>
+#include <sched_bench_kern.h>
 
 #define TICK_NUM 100
 
@@ -131,6 +132,7 @@ void interrupt_handler(struct trapframe *tf)
 
         // 更新累计时钟节拍。
         ticks++;
+        sched_bench_tick();
 
         // 每个时钟节拍都交给调度框架处理。
         if (current != NULL)

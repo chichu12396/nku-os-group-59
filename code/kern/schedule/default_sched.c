@@ -3,7 +3,7 @@
 #include <proc.h>
 #include <assert.h>
 #include <default_sched.h>
-
+#include <sched_bench_kern.h>
 //lab6 function2 2413346
 
 /*
