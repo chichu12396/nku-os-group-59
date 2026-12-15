@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <unistd.h>
-
+#include <sched_bench_kern.h>
 /* ------------- process/thread mechanism design&implementation -------------
 (an simplified Linux process/thread mechanism )
 introduction:
@@ -188,6 +188,9 @@ alloc_proc(void)
         skew_heap_init(&(proc->lab6_run_pool));
         proc->lab6_stride = 0;
         proc->lab6_priority = 1;
+
+        proc->sched_burst_hint = 0xffffffffU;
+        proc->sched_bench_slot = -1;
     }
     return proc;
 }
@@ -290,7 +293,10 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     local_intr_restore(intr_flag);
 
     // 6. 资源、现场、身份都准备好之后才置为就绪态。
+    if (!sched_bench_hold_child(proc))
+{
     wakeup_proc(proc);
+}
 
     // 7. 返回新线程的 pid。
     ret = proc->pid;
@@ -954,6 +960,7 @@ int do_exit(int error_code)
     // 3) 记录退出码并进入僵尸态，等待父进程 do_wait 取走退出码后回收 PCB。
     current->exit_code = error_code;
     current->state = PROC_ZOMBIE;
+    sched_bench_exit(current);
 
     bool intr_flag;
     local_intr_save(intr_flag);

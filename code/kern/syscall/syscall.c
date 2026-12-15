@@ -8,8 +8,17 @@
 #include <error.h>
 #include <assert.h>
 #include <clock.h>
-
+#include <sched_bench_kern.h>
 //lab5 请补充你在lab5中的代码
+static int sys_sched_bench(uint64_t arg[])
+{
+    return sched_bench_control(
+        arg[0],
+        arg[1],
+        arg[2],
+        arg[3],
+        arg[4]);
+}
 
 static int sys_exit(uint64_t arg[]) {
     return do_exit((int)arg[0]);
@@ -168,6 +177,7 @@ static int sys_lab6_set_priority(uint64_t arg[]){
     return 0;
 }
 static int (*syscalls[])(uint64_t arg[]) = {
+    [SYS_sched_bench] = sys_sched_bench,
     [SYS_exit]              sys_exit,
     [SYS_fork]              sys_fork,
     [SYS_wait]              sys_wait,
